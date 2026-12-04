@@ -230,6 +230,38 @@ const officialOffices = [
       "Internal controls",
     ],
   },
+  // Added for the 2026/2027 Amila. These offices have no official email yet,
+  // so they use placeholder addresses (never emailed) until real ones exist.
+  {
+    name: "Waqf-e-Jadid (Waqfu Jaidid)",
+    email: "waqfejadid@mkaoyoilaqa.org",
+    description: "Waqf-e-Jadid scheme",
+    responsibilities: ["Waqf-e-Jadid collections", "Scheme promotion"],
+  },
+  {
+    name: "Waqf-e-Nau (Waqfu Nau)",
+    email: "waqfenau@mkaoyoilaqa.org",
+    description: "Waqf-e-Nau scheme",
+    responsibilities: ["Waqifeen-e-Nau records", "Waqifeen-e-Nau programmes"],
+  },
+  {
+    name: "NYCN",
+    email: "nycn@mkaoyoilaqa.org",
+    description: "Office of the NYCN representative",
+    responsibilities: [],
+  },
+  {
+    name: "MGQs",
+    email: "mgqs@mkaoyoilaqa.org",
+    description: "Office of the MGQs",
+    responsibilities: [],
+  },
+  {
+    name: "CAREC",
+    email: "carec@mkaoyoilaqa.org",
+    description: "Office of CAREC",
+    responsibilities: [],
+  },
 ];
 
 async function seedOffices() {
@@ -244,21 +276,23 @@ async function seedOffices() {
     await mongoose.connect(mongoUri);
     console.log("Connected to MongoDB successfully");
 
-    // Delete all existing offices (hard delete)
-    console.log("Deleting all existing offices...");
-    const deleteResult = await Office.deleteMany({});
-    console.log(`Deleted ${deleteResult.deletedCount} existing offices`);
-
-    // Insert new official offices
-    console.log("Inserting official offices...");
-    const insertResult = await Office.insertMany(officialOffices);
-    console.log(`Successfully inserted ${insertResult.length} official offices`);
-
-    // Display inserted offices
-    console.log("\nInserted offices:");
-    insertResult.forEach((office, index) => {
-      console.log(`${index + 1}. ${office.name} - ${office.email}`);
-    });
+    // Upsert by email. Never delete: officers and meetings reference office
+    // IDs, so dropping and re-inserting offices would break those links.
+    let created = 0;
+    for (const office of officialOffices) {
+      const result = await Office.updateOne(
+        { email: office.email },
+        { $setOnInsert: { ...office, officers: [], totalOfficers: 0 } },
+        { upsert: true }
+      );
+      if (result.upsertedCount) {
+        created++;
+        console.log(`  created: ${office.name} - ${office.email}`);
+      }
+    }
+    console.log(
+      `${created} office(s) created, ${officialOffices.length - created} already existed (left unchanged)`
+    );
 
     console.log("\nSeed completed successfully!");
   } catch (error) {

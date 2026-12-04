@@ -10,12 +10,18 @@ export enum AttendanceType {
   FINGERPRINT = "FINGERPRINT",
   UNIQUE_CODE = "UNIQUE_CODE",
   GUEST_DETAILS = "GUEST_DETAILS",
+  // Walk-in registered at the desk from their details (e.g. a mulk member
+  // without a code yet), or a record created by the system/admin.
+  MANUAL = "MANUAL",
 }
-// enum for auxiliary type
+// Auxiliary organisation (or body) a walk-in guest belongs to.
 export enum AuxiliaryType {
-  KHUDDAM = "KHUDDAM",
+  KHUDDAM = "KHUDDAM", // Khuddam from another Ilaqa/state, or not on the Amila
+  ATFAL = "ATFAL",
   ANSARULLAH = "ANSARULLAH",
-  OTHERS = "OTHERS",
+  LAJNA = "LAJNA", // Lajna Imaillah
+  JAMAAT = "JAMAAT", // Jama'at officials, missionaries
+  OTHERS = "OTHERS", // Non-members and anyone else
 }
 
 // ENUM FOR MONTHS
@@ -59,6 +65,11 @@ export enum PositionType {
 // Stored in Officer.position. Frontend MUST send this exact value
 // when creating a Dila Qaid officer.
 export const DILA_QAID_POSITION = "DILA_QAID";
+
+// Existing records use "Dila Qaid" as well as "DILA_QAID"; accept both.
+export function isDilaQaidPosition(position?: string | null): boolean {
+  return /^dila[\s_-]*qaid$/i.test((position ?? "").trim());
+}
 
 // Roles surfaced by the per-meeting breakdown endpoint.
 export enum AttendanceRole {

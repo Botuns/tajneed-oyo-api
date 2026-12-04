@@ -12,6 +12,9 @@
     "test:watch": "jest --watch",
     "seed:offices": "npx tsx src/scripts/seed-offices.ts",
     "seed:officers": "npx tsx src/scripts/seed-officers.ts",
+    "seed:officers:apply": "npx tsx src/scripts/seed-officers.ts --apply",
+    "merge:officers": "npx tsx src/scripts/merge-officers.ts",
+    "meetings:sync": "npx tsx src/scripts/sync-monthly-meetings.ts",
     "seed:all": "npx tsx src/scripts/seed-offices.ts && npx tsx src/scripts/seed-officers.ts",
     "delete:meetings": "npx tsx src/scripts/delete-meetings.ts",
     "generate:pdf": "npx tsx src/scripts/generate-officer-codes-pdf.ts"

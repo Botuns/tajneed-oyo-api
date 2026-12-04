@@ -8,12 +8,15 @@ export class MeetingRepository extends BaseRepository<IMeeting> {
     super(Meeting);
   }
 
+  // A meeting stays "upcoming" until it has ended, so today's meeting is
+  // still listed while it is in progress.
   async findUpcomingMeetings(): Promise<IMeeting[]> {
+    const now = new Date();
     return await this.model
       .find({
-        date: { $gte: new Date() },
-        status: { $ne: MeetingStatus.CANCELLED },
-        isDeleted: false,
+        $or: [{ endTime: { $gte: now } }, { date: { $gte: now } }],
+        status: { $nin: [MeetingStatus.CANCELLED, MeetingStatus.COMPLETED] },
+        isDeleted: { $ne: true },
       })
       .sort({ date: 1 });
   }

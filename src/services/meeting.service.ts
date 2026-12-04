@@ -6,6 +6,14 @@ import { MeetingStatus } from "../enums";
 import { OfficeRepository } from "../repositories/office.repository";
 import { AttendanceRepository } from "../repositories/attendance.repository";
 import { OfficerRepository } from "../repositories";
+import { environmentConfig } from "../configs/environment";
+import {
+  formatZoned,
+  parseClock,
+  secondSaturdayDay,
+  zonedDateTime,
+  zonedParts,
+} from "../utils/time";
 
 export class MeetingService {
   private meetingRepository: MeetingRepository;
@@ -72,14 +80,18 @@ export class MeetingService {
       const checkedInAttendances =
         await this.attendanceRepository.findCheckedInOfficersByMeeting(id);
 
+      const expectedIds = (meeting.expectedAttendees ?? []).map(String);
       const officerIds = Array.from(
-        new Set(checkedInAttendances.map((a: any) => String(a.userId))),
+        new Set([
+          ...checkedInAttendances.map((a: any) => String(a.userId)),
+          ...expectedIds,
+        ]),
       );
 
+      // Include retired officers so past meetings still show who attended.
       const officers = officerIds.length
         ? await this.officerRepository.find({
             _id: { $in: officerIds } as any,
-            isDeleted: false,
           } as any)
         : [];
 
@@ -104,10 +116,27 @@ export class MeetingService {
         checkedInOfficers: checkedInOfficers.length,
       });
 
+      // Name details for every expected attendee (incl. retired officers),
+      // so rosters of past meetings can show names, not IDs.
+      const expectedOfficers = expectedIds
+        .map((id) => officersById.get(id))
+        .filter(Boolean)
+        .map((officer: any) => ({
+          id: String(officer._id),
+          firstName: officer.firstName,
+          lastName: officer.lastName,
+          email: officer.email,
+          position: officer.position,
+          dila: officer.dila,
+          uniqueCode: officer.uniqueCode,
+          isRetired: !!officer.isDeleted,
+        }));
+
       return {
         ...(meeting.toObject ? meeting.toObject() : (meeting as any)),
         checkedInOfficers,
         totalCheckedIn: checkedInOfficers.length,
+        expectedOfficers,
       } as any;
     } catch (error: any) {
       this.logger.error("Failed to fetch meeting", error.stack, {
@@ -230,79 +259,106 @@ export class MeetingService {
     }
   }
 
-  getSecondSaturdayOfMonth(year: number, month: number): Date {
-    let date = new Date(year, month, 1);
-    let saturdayCount = 0;
+  /**
+   * Calendar day of the next monthly Ilaqa meeting (second Saturday of the
+   * month) in the app timezone. Today counts, so on the meeting day itself
+   * this still returns today.
+   */
+  nextMonthlyMeetingDay(from: Date = new Date()): {
+    year: number;
+    month: number;
+    day: number;
+  } {
+    const today = zonedParts(from);
+    let { year, month } = today;
+    let day = secondSaturdayDay(year, month);
 
-    while (saturdayCount < 2) {
-      if (date.getDay() === 6) {
-        saturdayCount++;
+    if (today.day > day) {
+      month += 1;
+      if (month > 11) {
+        month = 0;
+        year += 1;
       }
-      if (saturdayCount < 2) {
-        date.setDate(date.getDate() + 1);
-      }
+      day = secondSaturdayDay(year, month);
     }
 
-    return date;
+    return { year, month, day };
+  }
+
+  monthlyMeetingTitle(year: number, month: number): string {
+    const label = formatZoned(zonedDateTime(year, month, 15), {
+      month: "long",
+      year: "numeric",
+    });
+    return `Monthly Ilaqa Meeting - ${label}`;
+  }
+
+  /**
+   * Makes sure the next monthly meeting exists, creating it if needed.
+   * Idempotent: a meeting already on that day, or one with the monthly title
+   * in any status (so a cancelled meeting is not recreated), counts as
+   * existing.
+   */
+  async ensureMonthlyMeeting(
+    organizerId?: string,
+    from: Date = new Date(),
+  ): Promise<{ meeting: IMeeting; created: boolean }> {
+    const { year, month, day } = this.nextMonthlyMeetingDay(from);
+    const dayStart = zonedDateTime(year, month, day);
+    const dayEnd = zonedDateTime(year, month, day + 1);
+    const title = this.monthlyMeetingTitle(year, month);
+
+    const existing = await this.meetingRepository.findOne({
+      isDeleted: { $ne: true },
+      $or: [{ date: { $gte: dayStart, $lt: dayEnd } }, { title }],
+    } as any);
+
+    if (existing) {
+      this.logger.info("Monthly meeting already exists", {
+        meetingId: existing._id,
+        date: dayStart,
+      });
+      return { meeting: existing, created: false };
+    }
+
+    const organizer = organizerId || (await this.findDefaultOrganizerId());
+    if (!organizer) {
+      throw new CustomError(
+        "Cannot create monthly meeting - no admin officer found",
+        400,
+      );
+    }
+
+    const { DEFAULT_START_TIME, DEFAULT_END_TIME, DEFAULT_LOCATION } =
+      environmentConfig.MEETINGS;
+    const start = parseClock(DEFAULT_START_TIME, { hour: 18, minute: 0 });
+    const end = parseClock(DEFAULT_END_TIME, { hour: 20, minute: 0 });
+    const members = await this.officerRepository.findMeetingMembers();
+
+    const meeting = await this.createMeeting({
+      title,
+      description:
+        "Monthly Ilaqa meeting held on the second Saturday of the month",
+      date: dayStart,
+      startTime: zonedDateTime(year, month, day, start.hour, start.minute),
+      endTime: zonedDateTime(year, month, day, end.hour, end.minute),
+      location: DEFAULT_LOCATION,
+      organizer,
+      expectedAttendees: members.map((m) => String(m._id)),
+    });
+
+    this.logger.info("Monthly meeting created", {
+      meetingId: meeting._id,
+      date: dayStart,
+      expectedAttendees: members.length,
+    });
+
+    return { meeting, created: true };
   }
 
   async createMonthlyMeeting(organizerId: string): Promise<IMeeting> {
     try {
-      const now = new Date();
-      const currentYear = now.getFullYear();
-      const currentMonth = now.getMonth();
-
-      const meetingDate = this.getSecondSaturdayOfMonth(
-        currentYear,
-        currentMonth,
-      );
-
-      const existingMeeting = await this.meetingRepository.findOne({
-        date: {
-          $gte: new Date(meetingDate.setHours(0, 0, 0, 0)),
-          $lt: new Date(meetingDate.setHours(23, 59, 59, 999)),
-        },
-      } as any);
-
-      if (existingMeeting) {
-        this.logger.info("Monthly meeting already exists", {
-          date: meetingDate,
-        });
-        return existingMeeting;
-      }
-
-      const offices = await this.officeRepository.findAll();
-      const allOfficerIds = offices.flatMap((office) =>
-        office.officers.map((officer) => officer.toString()),
-      );
-
-      const startTime = new Date(meetingDate);
-      startTime.setHours(10, 0, 0, 0);
-
-      const endTime = new Date(meetingDate);
-      endTime.setHours(12, 0, 0, 0);
-
-      const meeting = await this.createMeeting({
-        title: `Monthly Ilaqa Meeting - ${meetingDate.toLocaleDateString(
-          "en-US",
-          { month: "long", year: "numeric" },
-        )}`,
-        description:
-          "Monthly Ilaqa meeting held on the second Saturday of the month",
-        date: meetingDate,
-        startTime,
-        endTime,
-        location: "Ilaqa Office",
-        organizer: organizerId,
-        expectedAttendees: allOfficerIds,
-        status: MeetingStatus.SCHEDULED,
-      });
-
-      this.logger.info("Monthly meeting created successfully", {
-        meetingId: meeting._id,
-        date: meetingDate,
-      });
-
+      const { meeting } = await this.ensureMonthlyMeeting(organizerId);
       return meeting;
     } catch (error: any) {
       this.logger.error("Failed to create monthly meeting", error.stack, {
@@ -310,5 +366,19 @@ export class MeetingService {
       });
       throw error;
     }
+  }
+
+  // Attendance is a Tajneed responsibility, so the Nazim Tajneed organises
+  // auto-created meetings; any other admin officer is the fallback.
+  private async findDefaultOrganizerId(): Promise<string | null> {
+    const admins = await this.officerRepository.find({
+      isAdmin: true,
+      isDeleted: false,
+    } as any);
+    const tajneed = admins.find(
+      (o) => /tajn(ee|i)d/i.test(o.position) && !/^naib/i.test(o.position),
+    );
+    const chosen = tajneed ?? admins[0];
+    return chosen ? String(chosen._id) : null;
   }
 }

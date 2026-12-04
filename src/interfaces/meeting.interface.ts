@@ -11,4 +11,7 @@ export interface IMeeting extends BaseEntity {
   organizer: string; // Reference to Officer ID--usually tajneed officer
   expectedAttendees: string[]; // References to Officer IDs
   status: MeetingStatus;
+  // Set once the scheduler has marked absentees and sent notifications, so
+  // a meeting is never processed twice.
+  absenteesProcessedAt?: Date;
 }

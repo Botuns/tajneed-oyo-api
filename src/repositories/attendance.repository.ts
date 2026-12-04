@@ -1,4 +1,3 @@
-import mongoose from "mongoose";
 import { AttendanceStatus, UserType } from "../enums";
 import { IAttendance } from "../interfaces";
 import { Attendance } from "../models/attendance.model";
@@ -102,8 +101,10 @@ export class AttendanceRepository extends BaseRepository<IAttendance> {
   async getMeetingStats(meetingId: string) {
     return await this.model.aggregate([
       {
+        // meetingId is stored as a string (see attendance.model.ts), so it
+        // must not be cast to an ObjectId here or nothing ever matches.
         $match: {
-          meetingId: new mongoose.Types.ObjectId(meetingId),
+          meetingId: String(meetingId),
           isDeleted: false,
         },
       },

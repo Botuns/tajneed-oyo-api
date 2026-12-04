@@ -62,6 +62,43 @@ export const environmentConfig = {
     SMTP_USER: process.env.SMTP_USER,
     SMTP_PASS: process.env.SMTP_PASS,
     FROM_EMAIL: process.env.FROM_EMAIL || "abdulqaharolajide@gmail.com",
+    // Comma-separated list that receives meeting summaries and the monthly
+    // consecutive-absence report. Falls back to FROM_EMAIL when unset.
+    ADMIN_NOTIFICATION_EMAILS: (
+      process.env.ADMIN_NOTIFICATION_EMAILS ||
+      process.env.FROM_EMAIL ||
+      "abdulqaharolajide@gmail.com"
+    )
+      .split(",")
+      .map((email) => email.trim())
+      .filter(Boolean),
+    // Seeded officers get placeholder addresses on this domain until their
+    // real email is captured. Mail is never sent to these addresses.
+    PLACEHOLDER_EMAIL_DOMAIN:
+      process.env.PLACEHOLDER_EMAIL_DOMAIN || "mkaoyoilaqa.org",
+  },
+
+  // Meetings, imarah (term) and scheduler configuration
+  MEETINGS: {
+    // All scheduling and date maths run in this timezone, regardless of the
+    // server's own clock (Azure runs in UTC). Lagos is WAT, UTC+1, no DST.
+    TIMEZONE: process.env.APP_TIMEZONE || "Africa/Lagos",
+    // First day of the current imarah. Absence tracking ignores meetings
+    // held before this date so a new Amila starts with a clean slate.
+    IMARAH_START_DATE: process.env.IMARAH_START_DATE || "2026-11-01",
+    // Monthly Ilaqa meeting holds on the second Saturday of each month.
+    AUTO_CREATE_MONTHLY: process.env.AUTO_CREATE_MONTHLY_MEETINGS !== "false",
+    DEFAULT_LOCATION: process.env.MEETING_DEFAULT_LOCATION || "Ilaqa Office",
+    // Monthly meetings start at 6pm Lagos time.
+    DEFAULT_START_TIME: process.env.MEETING_DEFAULT_START_TIME || "18:00",
+    DEFAULT_END_TIME: process.env.MEETING_DEFAULT_END_TIME || "20:00",
+    // Officers who miss this many consecutive held meetings are flagged.
+    CONSECUTIVE_ABSENCE_LIMIT: parseInt(
+      process.env.CONSECUTIVE_ABSENCE_LIMIT || "3"
+    ),
+    // Absentees are marked this many hours after a meeting's end time, so
+    // late arrivals can still be checked in first.
+    ABSENCE_GRACE_HOURS: parseInt(process.env.ABSENCE_GRACE_HOURS || "4"),
   },
 
   // Cache Configuration (if using Redis or similar)

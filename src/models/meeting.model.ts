@@ -17,6 +17,7 @@ const MeetingSchema = new Schema<IMeeting>(
       enum: MeetingStatus,
       default: MeetingStatus.SCHEDULED,
     },
+    absenteesProcessedAt: { type: Date },
     isDeleted: { type: Boolean, default: false },
   },
   {

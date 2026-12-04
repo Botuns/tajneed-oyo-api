@@ -296,6 +296,35 @@ export class AttendanceController {
     }
   };
 
+  checkInMulkWalkIn = async (req: Request, res: Response): Promise<void> => {
+    try {
+      const { meetingId, firstName, lastName, phoneNumber, email, position, dila } =
+        req.body;
+      this.logger.info("Received mulk walk-in check-in", { meetingId });
+
+      const attendance = await this.attendanceService.checkInMulkWalkIn({
+        meetingId,
+        firstName,
+        lastName,
+        phoneNumber,
+        email,
+        position,
+        dila,
+      });
+
+      res
+        .status(201)
+        .json(ApiResponse.success(attendance, "Mulk check-in successful"));
+    } catch (error: any) {
+      this.logger.error("Mulk walk-in check-in failed", error.stack, {
+        error: error.message,
+      });
+      res
+        .status(error.statusCode || 500)
+        .json(ApiResponse.error(error.message));
+    }
+  };
+
   checkInGuest = async (req: Request, res: Response): Promise<void> => {
     try {
       const {
@@ -306,6 +335,7 @@ export class AttendanceController {
         phoneNumber,
         auxiliary,
         state,
+        dila,
         purpose,
       } = req.body;
 
@@ -319,6 +349,7 @@ export class AttendanceController {
         phoneNumber,
         auxiliary,
         state,
+        dila,
         purpose,
       });
 

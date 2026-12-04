@@ -29,15 +29,28 @@ export class CheckInMulkByFingerprintDto {
   fingerprint!: string;
 }
 
-// Walk-in guest: no pre-registration. Frontend sends the full
-// guest profile at check-in time and we create the Guest doc inline.
+// Mulk (national) officer without a code yet. Registered as a mulk member on
+// first visit (matched by phone afterwards) and issued an MKA-OYO code.
+export class CheckInMulkWalkInDto {
+  meetingId!: string;
+  firstName!: string;
+  lastName!: string;
+  phoneNumber!: string;
+  email?: string;
+  position?: string; // Office held at Mulk level, e.g. "Mohtamim Tajneed"
+  dila?: string;
+}
+
+// Walk-in guest: no pre-registration. Only name, phone and auxiliary are
+// required; the Guest doc is created inline (or reused by phone number).
 export class CheckInGuestDto {
   meetingId!: string;
   firstName!: string;
   lastName!: string;
-  email!: string;
   phoneNumber!: string;
   auxiliary!: AuxiliaryType;
-  state!: string;
-  purpose!: string;
+  email?: string;
+  state?: string;
+  dila?: string;
+  purpose?: string;
 }

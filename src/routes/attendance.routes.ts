@@ -8,6 +8,7 @@ import {
   CheckInMulkByUniqueCodeDto,
   CheckInMulkByFingerprintDto,
   CheckInGuestDto,
+  CheckInMulkWalkInDto,
 } from "../lib/types/DTOs";
 import { validateRequest } from "../middlewares/auth.middleware";
 
@@ -436,7 +437,11 @@ attendanceRouter.get(
  * @swagger
  * /attendance/absent/three-months:
  *   get:
- *     summary: Get officers absent for three consecutive months
+ *     summary: Get officers who missed their last 3 consecutive meetings
+ *     description: |
+ *       Counts only meetings that actually held (at least one check-in), held since the current
+ *       imarah began (IMARAH_START_DATE) and after each officer's tenure started. Mulk members are
+ *       never included. The limit is configurable with CONSECUTIVE_ABSENCE_LIMIT (default 3).
  *     tags: [Attendance]
  *     responses:
  *       200:
@@ -463,7 +468,10 @@ attendanceRouter.get(
  *                         type: array
  *                         items:
  *                           type: string
- *                         example: ["OCTOBER", "NOVEMBER", "DECEMBER"]
+ *                         example: ["December 2026", "January 2027", "February 2027"]
+ *                       lastAttendance:
+ *                         type: object
+ *                         nullable: true
  */
 attendanceRouter.get(
   "/absent/three-months",
@@ -488,16 +496,28 @@ attendanceRouter.get(
  *         fingerprint: { type: string, example: "base64_encoded_fingerprint_data" }
  *     CheckInGuestDto:
  *       type: object
- *       required: [meetingId, firstName, lastName, email, phoneNumber, auxiliary, state, purpose]
+ *       required: [meetingId, firstName, lastName, phoneNumber, auxiliary]
  *       properties:
  *         meetingId: { type: string, example: "507f1f77bcf86cd799439012" }
  *         firstName: { type: string, example: "Abdul" }
  *         lastName: { type: string, example: "Qahar" }
+ *         phoneNumber: { type: string, example: "08012345678" }
+ *         auxiliary: { type: string, enum: [KHUDDAM, ATFAL, ANSARULLAH, LAJNA, JAMAAT, OTHERS], example: "ANSARULLAH" }
  *         email: { type: string, example: "guest@example.com" }
- *         phoneNumber: { type: string, example: "+2348012345678" }
- *         auxiliary: { type: string, enum: [KHUDDAM, ANSARULLAH, OTHERS], example: "KHUDDAM" }
  *         state: { type: string, example: "Oyo" }
- *         purpose: { type: string, example: "Observer" }
+ *         dila: { type: string, example: "Monatan" }
+ *         purpose: { type: string, example: "Zaim Ansarullah" }
+ *     CheckInMulkWalkInDto:
+ *       type: object
+ *       required: [meetingId, firstName, lastName, phoneNumber]
+ *       properties:
+ *         meetingId: { type: string, example: "507f1f77bcf86cd799439012" }
+ *         firstName: { type: string, example: "Abdul" }
+ *         lastName: { type: string, example: "Qahar" }
+ *         phoneNumber: { type: string, example: "08012345678" }
+ *         email: { type: string, example: "mulk@example.com" }
+ *         position: { type: string, example: "Mohtamim Tajneed" }
+ *         dila: { type: string, example: "Lagos" }
  *     MeetingAttendanceBreakdown:
  *       type: object
  *       properties:
@@ -570,12 +590,40 @@ attendanceRouter.post(
 
 /**
  * @swagger
+ * /attendance/checkin/mulk/walk-in:
+ *   post:
+ *     summary: Check in a mulk member who has no code yet
+ *     description: |
+ *       Finds the mulk member by phone number, or registers them (Officer with isMulk = true)
+ *       and issues an MKA-OYO code they can use next time. The response includes
+ *       `officer.uniqueCode` and `registered: true` when a new record was created.
+ *     tags: [Attendance]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema: { $ref: '#/components/schemas/CheckInMulkWalkInDto' }
+ *     responses:
+ *       201: { description: Mulk check-in successful }
+ *       400: { description: Missing details, already checked in, or the email belongs to an Ilaqa officer }
+ *       404: { description: Meeting not found }
+ */
+attendanceRouter.post(
+  "/checkin/mulk/walk-in",
+  validateRequest(CheckInMulkWalkInDto),
+  attendanceController.checkInMulkWalkIn
+);
+
+/**
+ * @swagger
  * /attendance/checkin/guest:
  *   post:
  *     summary: Walk-in guest check-in (creates the Guest record inline)
  *     description: |
- *       No pre-registration. The Guest record is created on first call (or reused if a guest with the same phoneNumber already exists).
- *       Duplicate check-in for the same meeting is rejected.
+ *       For other auxiliaries (Ansarullah, Lajna, Atfal, Jama'at) and Khuddam not on the Amila.
+ *       Only name, phone number and auxiliary are required. The Guest record is created on first
+ *       call, or reused (and its details refreshed) when the phone number matches a previous guest.
+ *       Rejected if the phone number belongs to a registered officer, or on duplicate check-in.
  *     tags: [Attendance]
  *     requestBody:
  *       required: true

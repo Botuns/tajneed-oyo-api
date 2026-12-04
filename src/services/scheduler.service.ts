@@ -1,300 +1,260 @@
-import cron from "node-cron";
+import cron, { ScheduledTask } from "node-cron";
 import { Logger } from "../utils/logger";
 import { MeetingService } from "./meeting.service";
 import { AttendanceService } from "./attendance.service";
-import { NotificationService } from "./notification.service";
-import { OfficerRepository } from "../repositories/officer.repository";
-import { MeetingRepository } from "../repositories/meeting.repository";
+import { NotificationService, ReminderKind } from "./notification.service";
+import { Meeting } from "../models/meeting.model";
 import { MeetingStatus } from "../enums";
+import { environmentConfig } from "../configs/environment";
+import {
+  APP_TIMEZONE,
+  addDays,
+  addHours,
+  zonedDayStartPlus,
+} from "../utils/time";
 
+/**
+ * Background jobs. Every cron expression is evaluated in APP_TIMEZONE
+ * (Africa/Lagos), not the server clock, which is UTC on Azure.
+ *
+ *  - Daily 00:05       ensure the next monthly meeting (2nd Saturday) exists
+ *  - Saturdays 09:00   one-week reminder for meetings 2-7 days away
+ *  - Daily 18:00       day-before reminder for tomorrow's meetings
+ *  - Daily 09:00       mark absentees for meetings that ended (plus grace
+ *                      hours) - e.g. Sunday morning after a Saturday 6pm
+ *                      meeting - email them, and send admins a summary
+ *  - 1st of month 10:00 consecutive-absence check, warnings + admin report
+ *
+ * On startup the meeting and absentee jobs also run once, so work missed
+ * while the server was asleep or restarting is caught up.
+ */
 export class SchedulerService {
   private logger: Logger;
   private meetingService: MeetingService;
   private attendanceService: AttendanceService;
   private notificationService: NotificationService;
-  private officerRepository: OfficerRepository;
-  private meetingRepository: MeetingRepository;
+  private tasks: ScheduledTask[] = [];
 
   constructor() {
     this.logger = new Logger("SchedulerService");
     this.meetingService = new MeetingService();
     this.attendanceService = new AttendanceService();
     this.notificationService = new NotificationService();
-    this.officerRepository = new OfficerRepository();
-    this.meetingRepository = new MeetingRepository();
   }
 
   start() {
-    this.scheduleMonthlyMeetingCreation();
-    this.scheduleWeeklyMeetingReminders();
-    this.schedulePostMeetingAbsenceNotifications();
-    this.scheduleThreeMonthAbsenceCheck();
+    this.schedule(
+      "ensure-monthly-meeting",
+      "5 0 * * *",
+      () => this.ensureMonthlyMeeting(),
+      "Ensure next monthly meeting exists (daily 00:05)"
+    );
+    this.schedule(
+      "weekly-reminders",
+      "0 9 * * 6",
+      () => this.sendReminders("week"),
+      "One-week meeting reminders (Saturdays 09:00)"
+    );
+    this.schedule(
+      "day-before-reminders",
+      "0 18 * * *",
+      () => this.sendReminders("day"),
+      "Day-before meeting reminders (daily 18:00)"
+    );
+    this.schedule(
+      "process-absentees",
+      "0 9 * * *",
+      () => this.processEndedMeetings(),
+      "Mark absentees for ended meetings (daily 09:00)"
+    );
+    this.schedule(
+      "consecutive-absence-check",
+      "0 10 1 * *",
+      () => this.runConsecutiveAbsenceCheck(),
+      "Consecutive absence check (1st of each month 10:00)"
+    );
 
-    this.logger.info("All scheduled tasks started successfully");
+    void this.catchUp();
+    this.logger.info("All scheduled tasks started", { timezone: APP_TIMEZONE });
   }
 
-  private scheduleMonthlyMeetingCreation() {
-    cron.schedule("0 0 1 * *", async () => {
+  private schedule(
+    name: string,
+    expression: string,
+    job: () => Promise<void>,
+    description: string
+  ) {
+    const task = cron.schedule(
+      expression,
+      async () => {
+        try {
+          this.logger.info(`Running scheduled task: ${description}`);
+          await job();
+        } catch (error: any) {
+          this.logger.error(`Scheduled task failed: ${name}`, error.stack, {
+            error: error.message,
+          });
+        }
+      },
+      { name, timezone: APP_TIMEZONE, noOverlap: true }
+    );
+    this.tasks.push(task);
+    this.logger.info(`Scheduled: ${description} [${APP_TIMEZONE}]`);
+  }
+
+  private async catchUp() {
+    try {
+      await this.ensureMonthlyMeeting();
+      await this.processEndedMeetings();
+    } catch (error: any) {
+      this.logger.error("Startup catch-up failed", error.stack, {
+        error: error.message,
+      });
+    }
+  }
+
+  async ensureMonthlyMeeting(): Promise<void> {
+    if (!environmentConfig.MEETINGS.AUTO_CREATE_MONTHLY) return;
+    const { meeting, created } =
+      await this.meetingService.ensureMonthlyMeeting();
+    if (created) {
+      this.logger.info("Created next monthly meeting", {
+        meetingId: meeting._id,
+        title: meeting.title,
+        date: meeting.date,
+      });
+    }
+  }
+
+  /**
+   * "week": meetings 2-7 days from today (the Saturday run reaches the next
+   * Saturday). "day": meetings tomorrow. The ranges never overlap, so nobody
+   * gets two reminders on the same day.
+   */
+  async sendReminders(
+    kind: ReminderKind,
+    now: Date = new Date()
+  ): Promise<void> {
+    const from = zonedDayStartPlus(now, kind === "day" ? 1 : 2);
+    const to = zonedDayStartPlus(now, kind === "day" ? 2 : 8);
+
+    const meetings = await Meeting.find({
+      date: { $gte: from, $lt: to },
+      status: MeetingStatus.SCHEDULED,
+      isDeleted: { $ne: true },
+    }).exec();
+
+    for (const meeting of meetings) {
       try {
-        this.logger.info(
-          "Running scheduled task: Create monthly meeting for next month"
+        const officers =
+          await this.attendanceService.resolveExpectedOfficers(meeting);
+        const result = await this.notificationService.sendBulkMeetingReminders(
+          officers,
+          meeting,
+          kind
         );
-
-        const adminOfficer = await this.officerRepository.findOne({
-          isAdmin: true,
-          isDeleted: false,
+        this.logger.info("Meeting reminders processed", {
+          kind,
+          meetingId: meeting._id,
+          ...result,
         });
+      } catch (error: any) {
+        this.logger.error("Failed to send reminders for meeting", error.stack, {
+          meetingId: meeting._id,
+          error: error.message,
+        });
+      }
+    }
+  }
 
-        if (!adminOfficer) {
-          this.logger.error(
-            "Cannot create monthly meeting - no admin officer found",
-            ""
+  /**
+   * Meetings that ended at least ABSENCE_GRACE_HOURS ago (within the last
+   * week) and have not been processed yet: mark absentees, email them, and
+   * send the admins a summary. Meetings with no check-ins are left alone.
+   */
+  async processEndedMeetings(now: Date = new Date()): Promise<void> {
+    const graceHours = environmentConfig.MEETINGS.ABSENCE_GRACE_HOURS;
+
+    const meetings = await Meeting.find({
+      isDeleted: { $ne: true },
+      status: { $ne: MeetingStatus.CANCELLED },
+      absenteesProcessedAt: { $exists: false },
+      endTime: { $lte: addHours(now, -graceHours), $gte: addDays(now, -7) },
+    }).exec();
+
+    for (const meeting of meetings) {
+      try {
+        const result =
+          await this.attendanceService.processMeetingAbsentees(meeting);
+        if (!result.processed) {
+          this.logger.info("Skipped absentee processing", {
+            meetingId: meeting._id,
+            reason: result.reason,
+          });
+          continue;
+        }
+
+        const emails =
+          await this.notificationService.sendBulkAbsenceNotifications(
+            result.absentOfficers,
+            meeting
           );
-          return;
-        }
 
-        await this.meetingService.createMonthlyMeeting(
-          adminOfficer._id.toString()
-        );
+        const meetingId = String(meeting._id);
+        const [stats, breakdown] = await Promise.all([
+          this.attendanceService.getMeetingStats(meetingId),
+          this.attendanceService.getMeetingStatsBreakdown(meetingId),
+        ]);
 
-        this.logger.info("Monthly meeting created successfully via scheduler");
-      } catch (error: any) {
-        this.logger.error(
-          "Failed to create monthly meeting via scheduler",
-          error.stack,
-          {
-            error: error.message,
-          }
-        );
-      }
-    });
+        await this.notificationService.sendMeetingSummaryToAdmins({
+          meeting,
+          expectedCount: stats.totalExpected,
+          presentExpected: stats.presentExpected,
+          absentOfficers: result.absentOfficers,
+          dilaQaidsPresent: breakdown.dilaQaids.present + breakdown.dilaQaids.late,
+          mulkPresent: breakdown.mulk.present + breakdown.mulk.late,
+          guestsByAuxiliary: breakdown.guestsByAuxiliary,
+        });
 
-    this.logger.info(
-      "Scheduled: Monthly meeting creation (1st day of each month at midnight)"
-    );
-  }
-
-  private scheduleWeeklyMeetingReminders() {
-    cron.schedule("0 9 * * 6", async () => {
-      try {
-        this.logger.info(
-          "Running scheduled task: Send meeting reminders for upcoming meetings"
-        );
-
-        const now = new Date();
-        const oneWeekFromNow = new Date();
-        oneWeekFromNow.setDate(now.getDate() + 7);
-
-        const upcomingMeetings = await this.meetingRepository.find({
-          date: {
-            $gte: now,
-            $lte: oneWeekFromNow,
-          },
-          status: MeetingStatus.SCHEDULED,
-          isDeleted: false,
-        } as any);
-
-        for (const meeting of upcomingMeetings) {
-          try {
-            const officers = await this.officerRepository.find({
-              _id: { $in: meeting.expectedAttendees },
-              isDeleted: false,
-            } as any);
-
-            if (officers.length > 0) {
-              const result =
-                await this.notificationService.sendBulkMeetingReminders(
-                  officers,
-                  meeting
-                );
-
-              this.logger.info("Meeting reminders sent", {
-                meetingId: meeting._id,
-                success: result.success,
-                failed: result.failed,
-              });
-            }
-          } catch (error: any) {
-            this.logger.error(
-              "Failed to send reminders for meeting",
-              error.stack,
-              {
-                meetingId: meeting._id,
-                error: error.message,
-              }
-            );
-          }
-        }
-
-        this.logger.info("Completed scheduled task: Send meeting reminders", {
-          meetingsProcessed: upcomingMeetings.length,
+        this.logger.info("Absentees processed", {
+          meetingId,
+          absent: result.absentOfficers.length,
+          expected: result.expectedCount,
+          emails,
         });
       } catch (error: any) {
-        this.logger.error(
-          "Failed to execute meeting reminders scheduler",
-          error.stack,
-          {
-            error: error.message,
-          }
-        );
+        this.logger.error("Failed to process absentees for meeting", error.stack, {
+          meetingId: meeting._id,
+          error: error.message,
+        });
       }
-    });
-
-    this.logger.info(
-      "Scheduled: Meeting reminders (Every Saturday at 9:00 AM)"
-    );
+    }
   }
 
-  private schedulePostMeetingAbsenceNotifications() {
-    cron.schedule("0 18 * * 6", async () => {
-      try {
-        this.logger.info(
-          "Running scheduled task: Send absence notifications for today's meetings"
-        );
+  async runConsecutiveAbsenceCheck(): Promise<void> {
+    const flagged =
+      await this.attendanceService.getOfficersAbsentForThreeMonths();
+    if (flagged.length === 0) {
+      this.logger.info("No officers past the consecutive absence limit");
+      return;
+    }
 
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        const endOfDay = new Date(today);
-        endOfDay.setHours(23, 59, 59, 999);
+    const result =
+      await this.notificationService.sendBulkConsecutiveAbsenceWarnings(flagged);
+    const adminNotified =
+      await this.notificationService.sendConsecutiveAbsenceReportToAdmins(
+        flagged
+      );
 
-        const todaysMeetings = await this.meetingRepository.find({
-          date: {
-            $gte: today,
-            $lte: endOfDay,
-          },
-          status: { $in: [MeetingStatus.COMPLETED, MeetingStatus.IN_PROGRESS] },
-          isDeleted: false,
-        } as any);
-
-        for (const meeting of todaysMeetings) {
-          try {
-            const attendances =
-              await this.attendanceService.getAttendanceByMeeting(
-                meeting._id.toString()
-              );
-
-            const attendedOfficerIds = attendances.map((a) => a.userId);
-
-            const absentOfficers = await this.officerRepository.find({
-              _id: {
-                $in: meeting.expectedAttendees,
-                $nin: attendedOfficerIds,
-              },
-              isDeleted: false,
-            } as any);
-
-            for (const officer of absentOfficers) {
-              await this.attendanceService.markAbsent(
-                meeting._id.toString(),
-                officer._id.toString(),
-                "Marked absent automatically after meeting"
-              );
-            }
-
-            if (absentOfficers.length > 0) {
-              const result =
-                await this.notificationService.sendBulkAbsenceNotifications(
-                  absentOfficers,
-                  meeting
-                );
-
-              this.logger.info("Absence notifications sent", {
-                meetingId: meeting._id,
-                absentCount: absentOfficers.length,
-                success: result.success,
-                failed: result.failed,
-              });
-            }
-          } catch (error: any) {
-            this.logger.error(
-              "Failed to process absence notifications for meeting",
-              error.stack,
-              {
-                meetingId: meeting._id,
-                error: error.message,
-              }
-            );
-          }
-        }
-
-        this.logger.info(
-          "Completed scheduled task: Send absence notifications",
-          {
-            meetingsProcessed: todaysMeetings.length,
-          }
-        );
-      } catch (error: any) {
-        this.logger.error(
-          "Failed to execute absence notifications scheduler",
-          error.stack,
-          {
-            error: error.message,
-          }
-        );
-      }
+    this.logger.info("Consecutive absence check complete", {
+      flagged: flagged.length,
+      adminNotified,
+      ...result,
     });
-
-    this.logger.info(
-      "Scheduled: Post-meeting absence notifications (Every Saturday at 6:00 PM)"
-    );
-  }
-
-  private scheduleThreeMonthAbsenceCheck() {
-    cron.schedule("0 10 1 * *", async () => {
-      try {
-        this.logger.info(
-          "Running scheduled task: Check for officers absent for three months"
-        );
-
-        const officersAbsentForThreeMonths =
-          await this.attendanceService.getOfficersAbsentForThreeMonths();
-
-        for (const { officer } of officersAbsentForThreeMonths) {
-          try {
-            await this.notificationService.sendThreeMonthAbsenceWarning(
-              officer
-            );
-
-            this.logger.info("Three month absence warning sent", {
-              officerId: officer._id,
-              email: officer.email,
-            });
-          } catch (error: any) {
-            this.logger.error(
-              "Failed to send three month absence warning",
-              error.stack,
-              {
-                officerId: officer._id,
-                error: error.message,
-              }
-            );
-          }
-        }
-
-        this.logger.info(
-          "Completed scheduled task: Three month absence check",
-          {
-            officersWarned: officersAbsentForThreeMonths.length,
-          }
-        );
-      } catch (error: any) {
-        this.logger.error(
-          "Failed to execute three month absence check scheduler",
-          error.stack,
-          {
-            error: error.message,
-          }
-        );
-      }
-    });
-
-    this.logger.info(
-      "Scheduled: Three month absence check (1st day of each month at 10:00 AM)"
-    );
   }
 
   stopAllTasks() {
-    cron.getTasks().forEach((task) => task.stop());
+    this.tasks.forEach((task) => task.stop());
     this.logger.info("All scheduled tasks stopped");
   }
 }
