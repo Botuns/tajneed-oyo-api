@@ -6,6 +6,17 @@ import { CustomError } from "../utils/custom.error";
 import { Logger } from "../utils/logger";
 import crypto from "crypto";
 import mongoose from "mongoose";
+import { environmentConfig } from "../configs/environment";
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i;
+
+/** Turns MongoDB duplicate-key errors into a readable 400. */
+function friendlyDuplicateError(error: any): any {
+  if (error?.code !== 11000) return error;
+  const field = Object.keys(error.keyValue ?? error.keyPattern ?? {})[0] ?? "value";
+  const label = field === "uniqueCode" ? "attendance code" : field;
+  return new CustomError(`That ${label} is already used by another officer`, 400);
+}
 
 export class OfficerService {
   private officerRepository: OfficerRepository;
@@ -46,15 +57,7 @@ export class OfficerService {
         }
       }
 
-      const existingOfficer = await this.officerRepository.findOne({
-        email: createOfficerDto.email,
-      });
-      if (existingOfficer) {
-        this.logger.warn("Officer creation failed - email already exists", {
-          email: createOfficerDto.email,
-        });
-        throw new CustomError("Officer with this email already exists", 400);
-      }
+      createOfficerDto.email = await this.claimEmail(createOfficerDto.email);
 
       const uniqueCode = await this.officerRepository.nextUniqueCode();
 
@@ -193,7 +196,17 @@ export class OfficerService {
   ): Promise<IOfficer> {
     try {
       this.logger.info("Updating officer", { officerId: id, updateData });
-      const officer = await this.officerRepository.update(id, updateData);
+      if (typeof updateData.email === "string") {
+        updateData = {
+          ...updateData,
+          email: await this.claimEmail(updateData.email, id),
+        };
+      }
+      const officer = await this.officerRepository
+        .update(id, updateData)
+        .catch((error) => {
+          throw friendlyDuplicateError(error);
+        });
       if (!officer) {
         this.logger.warn("Officer not found for update", { officerId: id });
         throw new CustomError("Officer not found", 404);
@@ -282,5 +295,40 @@ export class OfficerService {
       });
       throw error;
     }
+  }
+
+  /**
+   * Normalises an email and makes sure it can be given to `officerId` (or to
+   * a new officer). Emails are unique across all officer records, retired
+   * ones included: a retired record holding the address gives it up; an
+   * active officer holding it is a clear error naming who has it.
+   */
+  private async claimEmail(rawEmail: string, officerId?: string): Promise<string> {
+    const email = (rawEmail ?? "").trim().toLowerCase();
+    if (!EMAIL_PATTERN.test(email)) {
+      throw new CustomError("Enter a valid email address", 400);
+    }
+
+    const holder = await this.officerRepository.findOne({
+      email: { $regex: `^${email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, $options: "i" },
+    } as any);
+    if (!holder || String(holder._id) === officerId) return email;
+
+    if (holder.isDeleted) {
+      const placeholder = environmentConfig.EMAIL.PLACEHOLDER_EMAIL_DOMAIN;
+      await this.officerRepository.update(String(holder._id), {
+        email: `retired-${holder._id}@${placeholder}`,
+      } as any);
+      this.logger.info("Released email held by a retired officer", {
+        retiredOfficerId: holder._id,
+      });
+      return email;
+    }
+
+    const role = [holder.position, holder.uniqueCode].filter(Boolean).join(", ");
+    throw new CustomError(
+      `This email is already used by ${holder.firstName} ${holder.lastName}${role ? ` (${role})` : ""}. Change that officer's email first.`,
+      400,
+    );
   }
 }
