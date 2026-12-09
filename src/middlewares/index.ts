@@ -15,6 +15,10 @@ export class Middleware {
    * Setup all middleware
    */
   public static setup(app: any): void {
+    // Azure App Service sits in front of the API. Trust its proxy hop so
+    // req.ip is the visitor's address, not Azure's front end; otherwise
+    // every user shares a single rate-limit allowance.
+    app.set("trust proxy", environmentConfig.SECURITY.TRUST_PROXY_HOPS);
     // Security middleware
     app.use(
       cors({
@@ -53,7 +57,18 @@ export class Middleware {
       windowMs: environmentConfig.SECURITY.RATE_LIMIT_WINDOW_MS,
       max: environmentConfig.SECURITY.RATE_LIMIT_MAX,
       message: "Too many requests from this IP, please try again later.",
+      skip: (req: any) => req.path === "/health",
+      keyGenerator: (req: any) => Middleware.clientKey(req),
+      // The key is normalised above (Azure can append ":port").
+      validate: { ip: false },
     });
+  }
+
+  /** One key per device: Azure may forward the client as "1.2.3.4:5678". */
+  private static clientKey(req: any): string {
+    const ip = String(req.ip ?? req.socket?.remoteAddress ?? "unknown");
+    const ipv4WithPort = /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(ip);
+    return ipv4WithPort ? ipv4WithPort[1] : ip;
   }
 
   /**

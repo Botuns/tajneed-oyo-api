@@ -15,6 +15,25 @@ import {
   zonedParts,
 } from "../utils/time";
 
+/**
+ * Accepts the statuses the dashboard has sent over time ("ongoing",
+ * "scheduled", "in progress") and stores the canonical enum value.
+ */
+function normalizeStatus(status: unknown): MeetingStatus {
+  const value = String(status ?? "")
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, "_");
+  if (value === "ONGOING") return MeetingStatus.IN_PROGRESS;
+  if ((Object.values(MeetingStatus) as string[]).includes(value)) {
+    return value as MeetingStatus;
+  }
+  throw new CustomError(
+    `Invalid meeting status. Use one of: ${Object.values(MeetingStatus).join(", ")}`,
+    400,
+  );
+}
+
 export class MeetingService {
   private meetingRepository: MeetingRepository;
   private officeRepository: OfficeRepository;
@@ -169,6 +188,9 @@ export class MeetingService {
   ): Promise<IMeeting> {
     try {
       this.logger.info("Updating meeting", { meetingId: id, updateData });
+      if (updateData.status !== undefined) {
+        updateData = { ...updateData, status: normalizeStatus(updateData.status) };
+      }
       const meeting = await this.meetingRepository.update(id, updateData);
       if (!meeting) {
         this.logger.warn("Meeting not found for update", { meetingId: id });
@@ -209,7 +231,10 @@ export class MeetingService {
   ): Promise<IMeeting> {
     try {
       this.logger.info("Updating meeting status", { meetingId: id, status });
-      const meeting = await this.meetingRepository.updateStatus(id, status);
+      const meeting = await this.meetingRepository.updateStatus(
+        id,
+        normalizeStatus(status),
+      );
       if (!meeting) {
         this.logger.warn("Meeting not found for status update", {
           meetingId: id,

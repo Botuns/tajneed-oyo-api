@@ -47,7 +47,11 @@ export const environmentConfig = {
     RATE_LIMIT_WINDOW_MS: parseInt(
       process.env.RATE_LIMIT_WINDOW_MS || "900000"
     ), // 15 minutes
-    RATE_LIMIT_MAX: parseInt(process.env.RATE_LIMIT_MAX || "100"), // max 100 requests per window
+    // Per device per window. A check-in desk makes ~5 requests per person
+    // checked in, so this must comfortably cover a whole meeting.
+    RATE_LIMIT_MAX: parseInt(process.env.RATE_LIMIT_MAX || "1000"),
+    // Proxy hops in front of the API (Azure App Service front end = 1).
+    TRUST_PROXY_HOPS: parseInt(process.env.TRUST_PROXY_HOPS || "1"),
     ENABLE_HTTPS: process.env.ENABLE_HTTPS === "true",
     SSL_KEY_PATH: process.env.SSL_KEY_PATH,
     SSL_CERT_PATH: process.env.SSL_CERT_PATH,
