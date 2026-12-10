@@ -70,12 +70,21 @@ export const environmentConfig = {
     SMTP_HOST: process.env.SMTP_HOST,
     SMTP_PORT: parseInt(process.env.SMTP_PORT || "587"),
     SMTP_USER: process.env.SMTP_USER,
-    SMTP_PASS: process.env.SMTP_PASS,
+    // Google shows app passwords in groups of four ("abcd efgh ..."); the
+    // spaces are not part of the password.
+    SMTP_PASS: /gmail\.com$/i.test(process.env.SMTP_HOST ?? "")
+      ? process.env.SMTP_PASS?.replace(/\s+/g, "")
+      : process.env.SMTP_PASS,
+    // Sender shown on emails, e.g. "MKA Oyo Tajneed <sender@gmail.com>".
     FROM_EMAIL: process.env.FROM_EMAIL || "abdulqaharolajide@gmail.com",
+    // Where officers' replies go (Reply-To), when the sending mailbox is not
+    // one that is read. Also the default recipient of admin emails.
+    CONTACT_EMAIL: process.env.CONTACT_EMAIL?.trim() || undefined,
     // Comma-separated list that receives meeting summaries and the monthly
-    // consecutive-absence report. Falls back to FROM_EMAIL when unset.
+    // consecutive-absence report. Falls back to CONTACT_EMAIL, then FROM_EMAIL.
     ADMIN_NOTIFICATION_EMAILS: (
       process.env.ADMIN_NOTIFICATION_EMAILS ||
+      process.env.CONTACT_EMAIL ||
       process.env.FROM_EMAIL ||
       "abdulqaharolajide@gmail.com"
     )

@@ -102,6 +102,7 @@ export class NotificationService {
   private async send(to: string | string[], subject: string, html: string) {
     await this.transporter.sendMail({
       from: environmentConfig.EMAIL.FROM_EMAIL,
+      replyTo: environmentConfig.EMAIL.CONTACT_EMAIL,
       to,
       subject,
       html,
