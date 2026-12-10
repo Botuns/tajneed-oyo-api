@@ -9,6 +9,7 @@ import {
   meetingRouter,
   attendanceRouter,
 } from "./routes";
+import { createJobRouter } from "./routes/job.routes";
 import { SchedulerService } from "./services/scheduler.service";
 import swaggerUi from "swagger-ui-express";
 import { swaggerSpec } from "./configs/swagger";
@@ -45,9 +46,8 @@ export class App {
       await Database.connect();
       this.logger.info("Application initialized successfully");
     } catch (error: any) {
-      console.error("MongoDB connection error:", error);
+      // Never log the connection string: it contains the database password.
       this.logger.error("MongoDB connection error:", error?.stack, {
-        uri: environmentConfig.DATABASE.MONGODB_URI,
         error: error?.message,
       });
       throw error;
@@ -77,6 +77,8 @@ export class App {
     this.app.use(`${apiPrefix}/officers`, officerRouter);
     this.app.use(`${apiPrefix}/meetings`, meetingRouter);
     this.app.use(`${apiPrefix}/attendance`, attendanceRouter);
+    // Scheduled jobs over HTTP (Vercel Cron); requires CRON_SECRET.
+    this.app.use(`${apiPrefix}/jobs`, createJobRouter(this.schedulerService));
 
     this.app.get("/health", async (req, res) => {
       const dbHealthy = await Database.healthCheck();
@@ -108,6 +110,12 @@ export class App {
   }
 
   private startScheduler(): void {
+    if (!environmentConfig.MEETINGS.IN_PROCESS_SCHEDULER) {
+      this.logger.info(
+        "In-process scheduler is off; jobs run through the /jobs endpoint"
+      );
+      return;
+    }
     try {
       this.schedulerService.start();
       this.logger.info("Scheduler service started successfully");

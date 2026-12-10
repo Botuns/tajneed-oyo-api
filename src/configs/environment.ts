@@ -6,6 +6,9 @@ dotenv.config({ path: path.resolve(process.cwd(), ".env.local") });
 dotenv.config({ path: path.resolve(process.cwd(), ".env") });
 
 export const environmentConfig = {
+  // True on Vercel: no long-running process and a read-only filesystem, so
+  // no in-process timers and no log files.
+  IS_SERVERLESS: Boolean(process.env.VERCEL),
   PORT: process.env.PORT || 4000,
   NODE_ENV: process.env.NODE_ENV || "development",
   API_VERSION: process.env.API_VERSION || "v1",
@@ -50,7 +53,10 @@ export const environmentConfig = {
     // Per device per window. A check-in desk makes ~5 requests per person
     // checked in, so this must comfortably cover a whole meeting.
     RATE_LIMIT_MAX: parseInt(process.env.RATE_LIMIT_MAX || "1000"),
-    // Proxy hops in front of the API (Azure App Service front end = 1).
+    // Shared secret for GET /v1/jobs/<name>. Vercel Cron sends it as
+    // "Authorization: Bearer <CRON_SECRET>". Unset = job endpoint refuses.
+    CRON_SECRET: process.env.CRON_SECRET,
+    // Proxy hops in front of the API (Vercel / Azure front end = 1).
     TRUST_PROXY_HOPS: parseInt(process.env.TRUST_PROXY_HOPS || "1"),
     ENABLE_HTTPS: process.env.ENABLE_HTTPS === "true",
     SSL_KEY_PATH: process.env.SSL_KEY_PATH,
@@ -90,6 +96,11 @@ export const environmentConfig = {
     // First day of the current imarah. Absence tracking ignores meetings
     // held before this date so a new Amila starts with a clean slate.
     IMARAH_START_DATE: process.env.IMARAH_START_DATE || "2026-11-01",
+    // In-process timers (node-cron). Off on Vercel, where Vercel Cron calls
+    // the job endpoint instead; set SCHEDULER_ENABLED=false to turn them off
+    // on a second server so jobs don't run twice.
+    IN_PROCESS_SCHEDULER:
+      !process.env.VERCEL && process.env.SCHEDULER_ENABLED !== "false",
     // Monthly Ilaqa meeting holds on the second Saturday of each month.
     AUTO_CREATE_MONTHLY: process.env.AUTO_CREATE_MONTHLY_MEETINGS !== "false",
     DEFAULT_LOCATION: process.env.MEETING_DEFAULT_LOCATION || "Ilaqa Office",
@@ -183,16 +194,9 @@ export function validateConfig(): ConfigValidationError[] {
     });
   }
 
-  // Validate Email Configuration if enabled
-  if (
-    environmentConfig.EMAIL.SMTP_HOST &&
-    (!environmentConfig.EMAIL.SMTP_USER || !environmentConfig.EMAIL.SMTP_PASS)
-  ) {
-    errors.push({
-      field: "EMAIL.SMTP_CREDENTIALS",
-      message: "SMTP credentials are required when SMTP host is configured",
-    });
-  }
+  // Email is optional: with incomplete SMTP settings the API still runs and
+  // NotificationService simply skips sending (see isConfigured()). A
+  // half-finished email setup must never stop check-in from working.
 
   // Validate Cache Configuration if enabled
   if (environmentConfig.CACHE.ENABLED && !environmentConfig.CACHE.HOST) {

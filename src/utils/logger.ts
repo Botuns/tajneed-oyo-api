@@ -24,28 +24,37 @@ export class Logger {
       }
     );
 
-    const dailyRotateTransport = new DailyRotateFile({
-      filename: `${environmentConfig.LOGGING.LOG_PATH}/%DATE%.log`,
-      datePattern: "YYYY-MM-DD",
-      zippedArchive: true,
-      maxSize: "20m",
-      maxFiles: `${environmentConfig.LOGGING.MAX_FILES}d`,
-      level: environmentConfig.LOGGING.LEVEL,
-    });
-
-    const errorRotateTransport = new DailyRotateFile({
-      filename: `${environmentConfig.LOGGING.LOG_PATH}/error-%DATE%.log`,
-      datePattern: "YYYY-MM-DD",
-      zippedArchive: true,
-      maxSize: "20m",
-      maxFiles: `${environmentConfig.LOGGING.MAX_FILES}d`,
-      level: "error",
-    });
-
-    // Console transport with colors for development
+    // Console transport; colours only where a terminal will show them.
     const consoleTransport = new winston.transports.Console({
-      format: combine(colorize(), logFormat),
+      format: environmentConfig.IS_SERVERLESS
+        ? logFormat
+        : combine(colorize(), logFormat),
     });
+
+    const transports: winston.transport[] = [consoleTransport];
+
+    // Serverless hosts (Vercel) have a read-only disk: console only there.
+    if (!environmentConfig.IS_SERVERLESS) {
+      const dailyRotateTransport = new DailyRotateFile({
+        filename: `${environmentConfig.LOGGING.LOG_PATH}/%DATE%.log`,
+        datePattern: "YYYY-MM-DD",
+        zippedArchive: true,
+        maxSize: "20m",
+        maxFiles: `${environmentConfig.LOGGING.MAX_FILES}d`,
+        level: environmentConfig.LOGGING.LEVEL,
+      });
+
+      const errorRotateTransport = new DailyRotateFile({
+        filename: `${environmentConfig.LOGGING.LOG_PATH}/error-%DATE%.log`,
+        datePattern: "YYYY-MM-DD",
+        zippedArchive: true,
+        maxSize: "20m",
+        maxFiles: `${environmentConfig.LOGGING.MAX_FILES}d`,
+        level: "error",
+      });
+
+      transports.push(dailyRotateTransport, errorRotateTransport);
+    }
 
     return winston.createLogger({
       level: environmentConfig.LOGGING.LEVEL,
@@ -55,11 +64,7 @@ export class Logger {
         logFormat
       ),
       defaultMeta: { context: this.context },
-      transports: [
-        consoleTransport,
-        dailyRotateTransport,
-        errorRotateTransport,
-      ],
+      transports,
     });
   }
 

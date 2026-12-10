@@ -4,30 +4,38 @@ import { Logger } from "../utils/logger";
 
 export class Database {
   private static logger = new Logger("Database");
+  private static listenersAttached = false;
 
   /**
    * Initialize database connection
    */
   public static async connect(): Promise<void> {
+    // Already connected (e.g. a warm serverless instance): reuse it.
+    if (mongoose.connection.readyState === 1) return;
+
     try {
       mongoose.set("strictQuery", true);
 
-      await mongoose.connect(
-        environmentConfig.DATABASE.MONGODB_URI,
-        environmentConfig.DATABASE.OPTIONS
-      );
+      await mongoose.connect(environmentConfig.DATABASE.MONGODB_URI, {
+        ...environmentConfig.DATABASE.OPTIONS,
+        // Fail fast with a clear error instead of hanging for 30 seconds.
+        serverSelectionTimeoutMS: 10000,
+      });
 
-      this.setupMongooseEventListeners();
-      console.log("Connected to MongoDB successfully");
+      if (!this.listenersAttached) {
+        this.setupMongooseEventListeners();
+        this.listenersAttached = true;
+      }
 
       this.logger.info("Connected to MongoDB successfully");
     } catch (error: any) {
-      console.log("MongoDB connection error:", error);
+      // Never log the connection string: it contains the database password.
       this.logger.error("MongoDB connection error:", error?.stack, {
-        uri: environmentConfig.DATABASE.MONGODB_URI,
         error: error?.message,
       });
-      process.exit(1);
+      // Let the caller decide: server.ts exits, the serverless handler
+      // answers 503 and retries on the next request.
+      throw error;
     }
   }
 

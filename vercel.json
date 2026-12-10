@@ -1,0 +1,44 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "npm run build",
+  "outputDirectory": "public",
+  "regions": [
+    "cdg1"
+  ],
+  "functions": {
+    "api/index.js": {
+      "maxDuration": 300,
+      "includeFiles": "{src/routes/**,src/controllers/**,src/lib/types/DTOs/**,node_modules/swagger-ui-dist/**}",
+      "excludeFiles": ".env*"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/(.*)",
+      "destination": "/api"
+    }
+  ],
+  "crons": [
+    {
+      "path": "/v1/jobs/ensure-monthly-meeting",
+      "schedule": "15 23 * * *"
+    },
+    {
+      "path": "/v1/jobs/process-absentees",
+      "schedule": "0 8 * * *"
+    },
+    {
+      "path": "/v1/jobs/weekly-reminders",
+      "schedule": "0 8 * * 6"
+    },
+    {
+      "path": "/v1/jobs/day-before-reminders",
+      "schedule": "0 17 * * *"
+    },
+    {
+      "path": "/v1/jobs/consecutive-absence-check",
+      "schedule": "0 9 1 * *"
+    }
+  ]
+}

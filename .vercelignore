@@ -1,0 +1,12 @@
+# Never upload to Vercel: local secrets, logs, generated documents and
+# anything else not needed to build or run the API there.
+.env*
+!.env.example
+logs
+*.log
+output
+dist
+.github
+.vscode
+.claude
+.DS_Store

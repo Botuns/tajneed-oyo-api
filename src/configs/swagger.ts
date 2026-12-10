@@ -1,6 +1,14 @@
 import swaggerJsdoc from "swagger-jsdoc";
 import { environmentConfig } from "./environment";
 
+// Public address of the API: PUBLIC_API_URL if set, else the Vercel
+// production domain when running there.
+const productionUrl =
+  process.env.PUBLIC_API_URL ||
+  (process.env.VERCEL_PROJECT_PRODUCTION_URL
+    ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+    : "https://tajneed-oyo-api.vercel.app");
+
 const options: swaggerJsdoc.Options = {
   definition: {
     openapi: "3.0.0",
@@ -14,7 +22,7 @@ const options: swaggerJsdoc.Options = {
     },
     servers: [
       {
-        url: `https://tajneed-api.azurewebsites.net/${environmentConfig.API_VERSION}`,
+        url: `${productionUrl}/${environmentConfig.API_VERSION}`,
         description: "Production server",
       },
       {

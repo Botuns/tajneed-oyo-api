@@ -13,6 +13,19 @@ import {
   zonedDayStartPlus,
 } from "../utils/time";
 
+export type JobName =
+  | "ensure-monthly-meeting"
+  | "weekly-reminders"
+  | "day-before-reminders"
+  | "process-absentees"
+  | "consecutive-absence-check";
+
+interface JobDefinition {
+  cron: string; // in APP_TIMEZONE
+  description: string;
+  run: () => Promise<void>;
+}
+
 /**
  * Background jobs. Every cron expression is evaluated in APP_TIMEZONE
  * (Africa/Lagos), not the server clock, which is UTC on Azure.
@@ -42,40 +55,62 @@ export class SchedulerService {
     this.notificationService = new NotificationService();
   }
 
+  /**
+   * Every scheduled job, with its time in APP_TIMEZONE. On a normal server
+   * node-cron runs them in-process (see start()). On Vercel there is no
+   * long-running process, so Vercel Cron calls GET /v1/jobs/<name> instead;
+   * vercel.json lists the same times converted to UTC.
+   */
+  private readonly jobs: Record<JobName, JobDefinition> = {
+    "ensure-monthly-meeting": {
+      cron: "5 0 * * *",
+      description: "Ensure next monthly meeting exists (daily 00:05)",
+      run: () => this.ensureMonthlyMeeting(),
+    },
+    "weekly-reminders": {
+      cron: "0 9 * * 6",
+      description: "One-week meeting reminders (Saturdays 09:00)",
+      run: () => this.sendReminders("week"),
+    },
+    "day-before-reminders": {
+      cron: "0 18 * * *",
+      description: "Day-before meeting reminders (daily 18:00)",
+      run: () => this.sendReminders("day"),
+    },
+    "process-absentees": {
+      cron: "0 9 * * *",
+      description: "Mark absentees for ended meetings (daily 09:00)",
+      run: () => this.processEndedMeetings(),
+    },
+    "consecutive-absence-check": {
+      cron: "0 10 1 * *",
+      description: "Consecutive absence check (1st of each month 10:00)",
+      run: () => this.runConsecutiveAbsenceCheck(),
+    },
+  };
+
+  /** Starts the in-process timers. Not used on serverless hosts. */
   start() {
-    this.schedule(
-      "ensure-monthly-meeting",
-      "5 0 * * *",
-      () => this.ensureMonthlyMeeting(),
-      "Ensure next monthly meeting exists (daily 00:05)"
-    );
-    this.schedule(
-      "weekly-reminders",
-      "0 9 * * 6",
-      () => this.sendReminders("week"),
-      "One-week meeting reminders (Saturdays 09:00)"
-    );
-    this.schedule(
-      "day-before-reminders",
-      "0 18 * * *",
-      () => this.sendReminders("day"),
-      "Day-before meeting reminders (daily 18:00)"
-    );
-    this.schedule(
-      "process-absentees",
-      "0 9 * * *",
-      () => this.processEndedMeetings(),
-      "Mark absentees for ended meetings (daily 09:00)"
-    );
-    this.schedule(
-      "consecutive-absence-check",
-      "0 10 1 * *",
-      () => this.runConsecutiveAbsenceCheck(),
-      "Consecutive absence check (1st of each month 10:00)"
-    );
+    for (const [name, job] of Object.entries(this.jobs)) {
+      this.schedule(name, job.cron, job.run, job.description);
+    }
 
     void this.catchUp();
     this.logger.info("All scheduled tasks started", { timezone: APP_TIMEZONE });
+  }
+
+  isJob(name: string): name is JobName {
+    return Object.prototype.hasOwnProperty.call(this.jobs, name);
+  }
+
+  jobNames(): JobName[] {
+    return Object.keys(this.jobs) as JobName[];
+  }
+
+  /** Runs one job now (used by the HTTP job endpoint). Errors propagate. */
+  async runJob(name: JobName): Promise<void> {
+    this.logger.info(`Running job: ${this.jobs[name].description}`);
+    await this.jobs[name].run();
   }
 
   private schedule(

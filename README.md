@@ -189,3 +189,13 @@ src/
 ## License
 
 ISC
+
+## Hosting (Vercel)
+
+The API runs on Vercel: project `tajneed-oyo-api`, region `cdg1` (Paris), next to the MongoDB Atlas cluster.
+
+- **Entry point:** `api/index.js` loads `dist/serverless.js`, which `npm run build` compiles from `src/serverless.ts`. `vercel.json` routes every request to it.
+- **Scheduled jobs:** there is no long-running process on Vercel, so Vercel Cron calls `GET /v1/jobs/<name>` with `Authorization: Bearer $CRON_SECRET`. The schedules in `vercel.json` are in UTC (Lagos time minus one hour). On a normal server (`npm run dev`, `npm start`) the same jobs run in-process with node-cron.
+- **Environment variables (Production):** `MONGODB_URI`, `JWT_SECRET` and `CRON_SECRET` are required. Email is optional: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `FROM_EMAIL`, `ADMIN_NOTIFICATION_EMAILS`. Without them the API runs and emails are skipped.
+- **Deploy:** run `vercel deploy --prod` from this folder. Do not use `--prebuilt`: a local build can bundle your `.env.local`.
+- **Logs:** console only (the disk is read-only); view them in the Vercel dashboard.
